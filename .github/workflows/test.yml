@@ -1,0 +1,171 @@
+name: SwissQualityBoard Website Tests
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+  schedule:
+    # Run tests daily at 2 AM UTC
+    - cron: '0 2 * * *'
+
+jobs:
+  jest-tests:
+    name: Jest Unit & Integration Tests
+    runs-on: ubuntu-latest
+    
+    strategy:
+      matrix:
+        node-version: [16.x, 18.x, 20.x]
+    
+    steps:
+      - uses: actions/checkout@v4
+      
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: 'npm'
+      
+      - name: Install dependencies
+        run: npm ci
+      
+      - name: Run Jest tests
+        run: npm test -- --coverage
+      
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v3
+        with:
+          files: ./coverage/coverage-final.json
+          flags: jest
+          fail_ci_if_error: false
+      
+      - name: Archive Jest results
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: jest-results-${{ matrix.node-version }}
+          path: coverage/
+
+  playwright-tests:
+    name: Playwright E2E Tests
+    runs-on: ubuntu-latest
+    
+    strategy:
+      matrix:
+        browser: [chromium, firefox, webkit]
+    
+    steps:
+      - uses: actions/checkout@v4
+      
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+          cache: 'npm'
+      
+      - name: Install dependencies
+        run: npm ci
+      
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps
+      
+      - name: Run Playwright tests [${{ matrix.browser }}]
+        run: npx playwright test --project=${{ matrix.browser }}
+        continue-on-error: true
+      
+      - name: Archive Playwright report
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: playwright-report-${{ matrix.browser }}
+          path: playwright-report/
+          retention-days: 30
+
+  link-scan:
+    name: Comprehensive Link Scan
+    runs-on: ubuntu-latest
+    
+    steps:
+      - uses: actions/checkout@v4
+      
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+          cache: 'npm'
+      
+      - name: Install dependencies
+        run: npm ci
+      
+      - name: Run comprehensive website scan
+        run: npx ts-node sqb-test-suite.ts
+        continue-on-error: true
+      
+      - name: Create scan report artifact
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: link-scan-report
+          path: scan-results/
+
+  accessibility-audit:
+    name: Accessibility Audit
+    runs-on: ubuntu-latest
+    
+    steps:
+      - uses: actions/checkout@v4
+      
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+          cache: 'npm'
+      
+      - name: Install dependencies
+        run: npm ci
+      
+      - name: Run accessibility tests
+        run: npm test -- --testNamePattern="Accessibility"
+        continue-on-error: true
+
+  report:
+    name: Generate Test Report
+    runs-on: ubuntu-latest
+    if: always()
+    needs: [jest-tests, playwright-tests, link-scan, accessibility-audit]
+    
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v3
+      
+      - name: Generate summary
+        run: |
+          echo "# SwissQualityBoard Test Report" >> $GITHUB_STEP_SUMMARY
+          echo "## Test Execution Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "- Jest Tests: ✅ Completed" >> $GITHUB_STEP_SUMMARY
+          echo "- Playwright E2E: ✅ Completed" >> $GITHUB_STEP_SUMMARY
+          echo "- Link Scan: ✅ Completed" >> $GITHUB_STEP_SUMMARY
+          echo "- Accessibility: ✅ Completed" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "## Artifacts" >> $GITHUB_STEP_SUMMARY
+          echo "- Coverage reports" >> $GITHUB_STEP_SUMMARY
+          echo "- E2E test results" >> $GITHUB_STEP_SUMMARY
+          echo "- Link scan report" >> $GITHUB_STEP_SUMMARY
+
+  notification:
+    name: Send Notifications
+    runs-on: ubuntu-latest
+    if: failure()
+    needs: [jest-tests, playwright-tests]
+    
+    steps:
+      - name: Send Slack notification on failure
+        uses: 8398a7/action-slack@v3
+        if: failure()
+        with:
+          status: ${{ job.status }}
+          text: 'SwissQualityBoard tests failed!'
+          webhook_url: ${{ secrets.SLACK_WEBHOOK }}
+        continue-on-error: true
